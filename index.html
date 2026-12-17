@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Pantry measuring</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2430; --muted:#5d6878; --line:#dfe3ea; --accent:#1f6feb; --done:#1a7f37; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line); padding:12px 14px 10px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:14px; }
+  .bar { height:6px; background:var(--line); border-radius:3px; margin-top:8px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:var(--done); transition:width .2s; }
+  .tools { display:flex; gap:12px; align-items:center; margin-top:8px; font-size:14px; color:var(--muted); }
+  main { padding:8px 10px 110px; max-width:720px; margin:0 auto; }
+  h2 { font-size:15px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:18px 4px 6px; }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:8px 0; }
+  .row.filled { border-color:#9fd3ad; }
+  .row.hide { display:none; }
+  .name { font-weight:600; }
+  .count { color:var(--muted); font-weight:400; }
+  .shows { color:var(--muted); font-size:14px; margin-top:2px; }
+  .hint { font-size:14px; margin-top:4px; }
+  input[type=text] { width:100%; font-size:17px; padding:10px; margin-top:8px; border:1px solid #b9c1cd; border-radius:8px; }
+  input[type=text]:focus { outline:2px solid var(--accent); border-color:var(--accent); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .chips button { font-size:14px; padding:6px 10px; border:1px solid #b9c1cd; background:#fff; border-radius:16px; color:var(--ink); }
+  .saved { font-size:13px; color:var(--done); margin-top:4px; }
+  footer { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:10px 14px calc(10px + env(safe-area-inset-bottom)); }
+  footer .in { max-width:720px; margin:0 auto; display:flex; gap:10px; align-items:center; }
+  #save { flex:1; font-size:17px; font-weight:600; padding:13px; border:0; border-radius:10px; background:var(--accent); color:#fff; }
+  #save:disabled { background:#9db7e0; }
+  #msg { font-size:14px; color:var(--muted); max-width:45%; }
+  .err { color:#b42318 !important; }
+  .retry { font-size:16px; padding:10px 16px; border:1px solid #b9c1cd; background:#fff; border-radius:8px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pantry measuring</h1>
+  <div class="sub">Weigh or check each item, type what you find, then tap Save and send. You can stop and come back any time.</div>
+  <div class="bar"><i id="barfill"></i></div>
+  <div class="tools"><span id="progress">Loading...</span><label><input type="checkbox" id="hideDone"> Hide finished</label></div>
+</header>
+<main id="list"><p class="sub">Loading the list...</p></main>
+<footer><div class="in"><span id="msg"></span><button id="save" disabled>Save and send</button></div></footer>
+<script>
+(function () {
+  var DRAFT = 'pantryMeasureDraft_v1';
+  var FILL = ['Full', '3/4', 'Half', '1/4', 'Almost empty'];
+  var items = [], saved = {}, draft = {};
+  try { draft = JSON.parse(localStorage.getItem(DRAFT) || '{}') || {}; } catch (e) { draft = {}; }
+  var list = document.getElementById('list'), saveBtn = document.getElementById('save'), msg = document.getElementById('msg');
+
+  // Which pantry to talk to comes from the link (#u=...), never from this file, and is kept on the phone
+  // so the page still works from a bookmark or home-screen icon.
+  var LINK = 'pantryLink_v1', cfg = null;
+  (function () {
+    var h = {}, raw = (location.hash || '').replace(/^#/, '');
+    raw.split('&').forEach(function (p) { var i = p.indexOf('='); if (i > 0) h[p.slice(0, i)] = decodeURIComponent(p.slice(i + 1)); });
+    var good = function (c) { return c && /^[A-Za-z0-9_-]{20,120}$/.test(c.u || ''); };
+    if (good(h)) { cfg = { u: h.u }; try { localStorage.setItem(LINK, JSON.stringify(cfg)); } catch (e) {} }
+    else { try { var s = JSON.parse(localStorage.getItem(LINK) || 'null'); if (good(s)) cfg = s; } catch (e) {} }
+  })();
+
+  // Sends a request to the pantry web app. No cookies go with it, so the phone's Google sign-ins can't get in the way.
+  function api(body, ok, fail) {
+    if (!cfg) { fail(new Error('Open this page from the pantry link Drew sent.')); return; }
+    body.kind = 'pantry';
+    fetch('https://script.google.com/macros/s/' + cfg.u + '/exec', {
+      method: 'POST', body: JSON.stringify(body), credentials: 'omit', redirect: 'follow',
+      referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+    }).then(function (r) { return r.json(); }).then(function (r) {
+      if (r && r.ok) ok(r); else fail(new Error(r && r.error || 'No answer from the pantry list.'));
+    }).catch(function () { fail(new Error('No connection. Check the signal and try again.')); });
+  }
+
+  function el(tag, cls, text) { var x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; }
+  function valOf(id) { return Object.prototype.hasOwnProperty.call(draft, id) ? draft[id] : (saved[id] || ''); }
+  function keepDraft() { try { localStorage.setItem(DRAFT, JSON.stringify(draft)); } catch (e) {} }
+  function pending() { return items.filter(function (it) { return valOf(it.id).trim() !== (saved[it.id] || ''); }); }
+
+  function refresh() {
+    var done = items.filter(function (it) { return valOf(it.id).trim(); }).length;
+    document.getElementById('progress').textContent = done + ' of ' + items.length + ' done';
+    document.getElementById('barfill').style.width = (items.length ? Math.round(100 * done / items.length) : 0) + '%';
+    var p = pending().length;
+    saveBtn.disabled = p === 0;
+    saveBtn.textContent = p ? 'Save and send (' + p + ')' : 'Save and send';
+    var hide = document.getElementById('hideDone').checked;
+    items.forEach(function (it) {
+      var row = document.getElementById('r_' + it.id), has = !!valOf(it.id).trim();
+      row.classList.toggle('filled', has);
+      row.classList.toggle('hide', hide && has && !!saved[it.id]);
+    });
+  }
+
+  function render() {
+    list.innerHTML = '';
+    if (!items.length) { list.appendChild(el('p', 'sub', 'Nothing left to measure.')); refresh(); return; }
+    var section = null;
+    items.forEach(function (it) {
+      if (it.section !== section) { section = it.section; list.appendChild(el('h2', '', section || 'Other')); }
+      var row = el('div', 'row'); row.id = 'r_' + it.id;
+      var name = el('div', 'name', it.item);
+      if (it.count && it.count !== '1') name.appendChild(el('span', 'count', '  x' + it.count));
+      row.appendChild(name);
+      if (it.shows) row.appendChild(el('div', 'shows', 'Photo shows: ' + it.shows));
+      if (it.hint) row.appendChild(el('div', 'hint', it.hint));
+      var box = el('input'); box.type = 'text'; box.maxLength = 80; box.autocomplete = 'off';
+      box.placeholder = /full/i.test(it.hint) ? 'e.g. Half' : 'e.g. 1 lb 4 oz, or 2 cups';
+      box.value = valOf(it.id);
+      box.addEventListener('input', function () { draft[it.id] = box.value; keepDraft(); refresh(); });
+      row.appendChild(box);
+      if (/how full/i.test(it.hint)) {
+        var chips = el('div', 'chips');
+        FILL.forEach(function (f) {
+          var b = el('button', '', f); b.type = 'button';
+          b.addEventListener('click', function () { box.value = f; draft[it.id] = f; keepDraft(); refresh(); });
+          chips.appendChild(b);
+        });
+        row.appendChild(chips);
+      }
+      var s = el('div', 'saved', saved[it.id] ? 'Saved: ' + saved[it.id] + (it.at ? ' (' + it.at + ')' : '') : '');
+      s.id = 's_' + it.id; row.appendChild(s);
+      list.appendChild(row);
+    });
+    refresh();
+  }
+
+  function load() {
+    api({ action: 'load' }, function (r) {
+      items = r.items || []; saved = {};
+      items.forEach(function (it) { saved[it.id] = it.value || ''; });
+      Object.keys(draft).forEach(function (k) { if (!(k in saved) || draft[k].trim() === saved[k]) delete draft[k]; });
+      keepDraft(); render();
+    }, function (e) {
+      list.innerHTML = ''; list.appendChild(el('p', 'sub err', 'Could not load the list: ' + (e && e.message || e)));
+      var again = el('button', '', 'Try again'); again.type = 'button'; again.className = 'retry';
+      again.addEventListener('click', function () { list.innerHTML = ''; list.appendChild(el('p', 'sub', 'Loading the list...')); load(); });
+      list.appendChild(again);
+    });
+  }
+
+  saveBtn.addEventListener('click', function () {
+    var p = pending(); if (!p.length) return;
+    var payload = p.map(function (it) { return { id: it.id, value: valOf(it.id).trim() }; });
+    saveBtn.disabled = true; msg.className = ''; msg.textContent = 'Saving...';
+    api({ action: 'save', entries: payload }, function (r) {
+      payload.forEach(function (x) { saved[x.id] = x.value; delete draft[x.id]; });
+      items.forEach(function (it) { if (payload.some(function (x) { return x.id === it.id; })) it.at = r.at; });
+      keepDraft(); render();
+      msg.textContent = 'Saved ' + r.saved + (r.emailed ? ', copy sent to Drew' : '') + '.';
+    }, function (e) {
+      msg.className = 'err'; msg.textContent = 'Not saved: ' + (e && e.message || e) + ' Your entries are kept on this phone.';
+      refresh();
+    });
+  });
+  document.getElementById('hideDone').addEventListener('change', refresh);
+  load();
+})();
+</script>
+</body>
+</html>
